@@ -110,9 +110,9 @@ jobs:
       - name: Download previous update manifests
         shell: pwsh
         run: |
-          $channel = "${{ env.GitVersion_PreReleaseLabel }}"
+          $channel = "\${{ env.GitVersion_PreReleaseLabel }}"
           if ($env:GITHUB_EVENT_NAME -eq 'release') {
-            if ("${{ github.event.release.prerelease }}" -eq 'true') {
+            if ("\${{ github.event.release.prerelease }}" -eq 'true') {
               $channel = 'pre-release'
             } else {
               $channel = 'live'
@@ -125,18 +125,41 @@ jobs:
           }
 
           $manifestResults = @{}
+          $manifestContentTypes = @{}
           foreach ($name in @('version', 'version_base')) {
             $url = "https://downloads.cncnet.org/updates/games/ra/$channel/$name"
-            $response = Invoke-WebRequest -Uri $url -UseBasicParsing -SkipHttpErrorCheck
-            $statusCode = [int]$response.StatusCode
+            $tempPath = Join-Path $env:RUNNER_TEMP "ra-update-$name"
+            try {
+              $response = Invoke-WebRequest -Uri $url -UseBasicParsing -SkipHttpErrorCheck -OutFile $tempPath
+              $statusCode = [int]$response.StatusCode
 
-            if ($statusCode -eq 404) {
-              Write-Host "No previous $name manifest exists for channel '$channel'."
-            } elseif ($statusCode -eq 200) {
-              $manifestResults[$name] = $response.Content
-              Write-Host "Downloaded previous $name manifest from $url"
-            } else {
-              throw "Failed to download $name from $url (HTTP $statusCode)."
+              if ($statusCode -eq 404) {
+                Write-Host "No previous $name manifest exists for channel '$channel'."
+              } elseif ($statusCode -eq 200) {
+                $contentType = [string]$response.Headers['Content-Type']
+                $encoding = [System.Text.Encoding]::UTF8
+                if ($contentType -match 'charset\s*=\s*"?([^;"\s]+)') {
+                  $charset = $Matches[1]
+                  $encoding = [System.Text.Encoding]::GetEncoding($charset)
+                }
+
+                $reader = [System.IO.StreamReader]::new($tempPath, $encoding, $true)
+                try {
+                  $manifestResults[$name] = $reader.ReadToEnd()
+                } finally {
+                  $reader.Dispose()
+                }
+
+                $manifestContentTypes[$name] = $contentType
+                $byteLength = (Get-Item -LiteralPath $tempPath).Length
+                Write-Host "Downloaded previous $name manifest from $url (Content-Type: '$contentType'; bytes: $byteLength)."
+              } else {
+                throw "Failed to download $name from $url (HTTP $statusCode)."
+              }
+            } finally {
+              if (Test-Path -LiteralPath $tempPath) {
+                Remove-Item -LiteralPath $tempPath -Force
+              }
             }
           }
 
@@ -145,6 +168,7 @@ jobs:
           } elseif ($manifestResults.Count -eq 1 -and $manifestResults.ContainsKey('version')) {
             Write-Host "Channel '$channel' has a legacy full version manifest. Using it to bootstrap version_base."
             $manifestResults['version_base'] = $manifestResults['version']
+            $manifestContentTypes['version_base'] = $manifestContentTypes['version']
           } elseif ($manifestResults.Count -ne 2) {
             throw "Channel '$channel' has an incomplete update history (version and version_base). Refusing to build against an inconsistent update history."
           }
@@ -152,26 +176,33 @@ jobs:
           function Normalize-VersionManifest {
             param(
               [string]$Content,
-              [string]$Name
+              [string]$Name,
+              [string]$ContentType
             )
 
             if ([string]::IsNullOrWhiteSpace($Content)) {
-              throw "Downloaded manifest '$Name' is empty."
+              throw "Downloaded manifest '$Name' is empty (Content-Type: '$ContentType')."
             }
 
             $lines = [System.Text.RegularExpressions.Regex]::Split($Content, "\r\n|\n|\r")
             $normalizedLines = [System.Collections.Generic.List[string]]::new()
             $sectionStarted = $false
             $discardedPreambleLines = 0
+            $removedBomCharacters = 0
             $hasDta = $false
             $hasFileVersions = $false
 
             foreach ($line in $lines) {
-              $line = $line.TrimStart([char]0xFEFF)
+              $lineWithoutBom = $line.Replace([string][char]0xFEFF, '')
+              $removedBomCharacters += $line.Length - $lineWithoutBom.Length
+              $line = $lineWithoutBom
               $trimmed = $line.Trim()
 
               if (-not $sectionStarted) {
                 if ($trimmed.StartsWith('[') -and $trimmed.Contains(']')) {
+                  if (-not $trimmed.StartsWith('[DTA]')) {
+                    throw "Downloaded manifest '$Name' must start with [DTA]; found '$trimmed' (Content-Type: '$ContentType')."
+                  }
                   $sectionStarted = $true
                   Write-Host "First INI section in '$Name': $trimmed"
                 } elseif ($trimmed.Length -eq 0 -or $trimmed.StartsWith(';')) {
@@ -193,7 +224,13 @@ jobs:
             }
 
             if (-not $sectionStarted -or -not $hasDta -or -not $hasFileVersions) {
-              throw "Downloaded manifest '$Name' is missing required [DTA] or [FileVersions] sections."
+              $preview = $Content.Substring(0, [Math]::Min(240, $Content.Length))
+              $preview = [System.Text.RegularExpressions.Regex]::Replace($preview, '\s+', ' ')
+              throw "Downloaded manifest '$Name' is not a valid RA version INI: [DTA] and [FileVersions] are required. Content-Type: '$ContentType'. Preview: '$preview'"
+            }
+
+            if ($removedBomCharacters -gt 0) {
+              Write-Host "Removed $removedBomCharacters BOM character(s) from '$Name'."
             }
 
             if ($discardedPreambleLines -gt 0) {
@@ -205,7 +242,7 @@ jobs:
 
           if ($manifestResults.Count -eq 2) {
             foreach ($name in @('version', 'version_base')) {
-              $manifestResults[$name] = Normalize-VersionManifest -Content $manifestResults[$name] -Name $name
+              $manifestResults[$name] = Normalize-VersionManifest -Content $manifestResults[$name] -Name $name -ContentType $manifestContentTypes[$name]
             }
 
             $encoding = [System.Text.UTF8Encoding]::new($false)
