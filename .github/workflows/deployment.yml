@@ -135,7 +135,11 @@ jobs:
               Write-Host "No previous $name manifest exists for channel '$channel'."
             } elseif ($statusCode -eq 200) {
               $contentType = [string]$response.Headers['Content-Type']
-              $manifestResults[$name] = [string]$response.Content
+              if ($response.Content -is [byte[]]) {
+                $manifestResults[$name] = [System.Text.Encoding]::UTF8.GetString($response.Content)
+              } else {
+                $manifestResults[$name] = [string]$response.Content
+              }
               $manifestContentTypes[$name] = $contentType
               $byteLength = [System.Text.Encoding]::UTF8.GetByteCount($manifestResults[$name])
               Write-Host "Downloaded previous $name manifest from $url (Content-Type: '$contentType'; bytes: $byteLength)."
