@@ -110,9 +110,9 @@ jobs:
       - name: Download previous update manifests
         shell: pwsh
         run: |
-          $channel = "\${{ env.GitVersion_PreReleaseLabel }}"
+          $channel = "${{ env.GitVersion_PreReleaseLabel }}"
           if ($env:GITHUB_EVENT_NAME -eq 'release') {
-            if ("\${{ github.event.release.prerelease }}" -eq 'true') {
+            if ("${{ github.event.release.prerelease }}" -eq 'true') {
               $channel = 'pre-release'
             } else {
               $channel = 'live'
