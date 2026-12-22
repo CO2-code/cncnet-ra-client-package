@@ -128,38 +128,19 @@ jobs:
           $manifestContentTypes = @{}
           foreach ($name in @('version', 'version_base')) {
             $url = "https://downloads.cncnet.org/updates/games/ra/$channel/$name"
-            $tempPath = Join-Path $env:RUNNER_TEMP "ra-update-$name"
-            try {
-              $response = Invoke-WebRequest -Uri $url -UseBasicParsing -SkipHttpErrorCheck -OutFile $tempPath
-              $statusCode = [int]$response.StatusCode
+            $response = Invoke-WebRequest -Uri $url -UseBasicParsing -SkipHttpErrorCheck
+            $statusCode = [int]$response.StatusCode
 
-              if ($statusCode -eq 404) {
-                Write-Host "No previous $name manifest exists for channel '$channel'."
-              } elseif ($statusCode -eq 200) {
-                $contentType = [string]$response.Headers['Content-Type']
-                $encoding = [System.Text.Encoding]::UTF8
-                if ($contentType -match 'charset\s*=\s*"?([^;"\s]+)') {
-                  $charset = $Matches[1]
-                  $encoding = [System.Text.Encoding]::GetEncoding($charset)
-                }
-
-                $reader = [System.IO.StreamReader]::new($tempPath, $encoding, $true)
-                try {
-                  $manifestResults[$name] = $reader.ReadToEnd()
-                } finally {
-                  $reader.Dispose()
-                }
-
-                $manifestContentTypes[$name] = $contentType
-                $byteLength = (Get-Item -LiteralPath $tempPath).Length
-                Write-Host "Downloaded previous $name manifest from $url (Content-Type: '$contentType'; bytes: $byteLength)."
-              } else {
-                throw "Failed to download $name from $url (HTTP $statusCode)."
-              }
-            } finally {
-              if (Test-Path -LiteralPath $tempPath) {
-                Remove-Item -LiteralPath $tempPath -Force
-              }
+            if ($statusCode -eq 404) {
+              Write-Host "No previous $name manifest exists for channel '$channel'."
+            } elseif ($statusCode -eq 200) {
+              $contentType = [string]$response.Headers['Content-Type']
+              $manifestResults[$name] = [string]$response.Content
+              $manifestContentTypes[$name] = $contentType
+              $byteLength = [System.Text.Encoding]::UTF8.GetByteCount($manifestResults[$name])
+              Write-Host "Downloaded previous $name manifest from $url (Content-Type: '$contentType'; bytes: $byteLength)."
+            } else {
+              throw "Failed to download $name from $url (HTTP $statusCode)."
             }
           }
 
